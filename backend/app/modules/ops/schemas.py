@@ -30,3 +30,13 @@ class StatusOut(BaseModel):
     exports_awaiting_approval: int
     database_bytes: int
     disk_used_share: float | None
+
+
+class ArchiveSummaryOut(BaseModel):
+    """What an archive download would hold, so an admin can pick a range that fits."""
+
+    submissions: int
+    recordings: int
+    speakers: int
+    # The original recordings' size; the zip is a little larger.
+    recordings_bytes: int

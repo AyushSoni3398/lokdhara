@@ -44,6 +44,13 @@ const STATUS = {
   disk_used_share: 0.41,
 };
 
+const SUMMARY = {
+  submissions: 1_300,
+  recordings: 1_234,
+  speakers: 87,
+  recordings_bytes: 2_345_000_000,
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
@@ -106,12 +113,17 @@ describe("service status", () => {
     fakeServer({
       "GET /auth/me": () => ({ body: ADMIN }),
       "GET /admin/status": () => ({ body: STATUS }),
+      "GET /admin/archive/summary": () => ({ body: SUMMARY }),
     });
     renderApp("/admin/status");
 
+    await userEvent.click(await screen.findByLabelText("Everything at once"));
     expect(
-      await screen.findByText(/at least 10 characters/),
+      await screen.findByText(
+        "Recordings: 1,234. People speaking: 87. Size: about 2.3 GB.",
+      ),
     ).toBeInTheDocument();
+    expect(screen.getByText(/at least 10 characters/)).toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: /Download all data/ }),
     ).not.toBeInTheDocument();
@@ -124,5 +136,103 @@ describe("service status", () => {
       "href",
       "/api/v1/admin/archive.zip?reason=Copy+for+the+professor",
     );
+  });
+
+  it("downloads one date range, showing its size first", async () => {
+    const server = fakeServer({
+      "GET /auth/me": () => ({ body: ADMIN }),
+      "GET /admin/status": () => ({ body: STATUS }),
+      "GET /admin/archive/summary\\?.*": () => ({ body: SUMMARY }),
+    });
+    renderApp("/admin/status");
+
+    // The last seven days are chosen to start with.
+    expect(
+      await screen.findByLabelText("What was sent on some days"),
+    ).toBeChecked();
+    const first = screen.getByLabelText("First day");
+    const last = screen.getByLabelText("Last day");
+    await userEvent.clear(first);
+    await userEvent.type(first, "2026-12-01");
+    await userEvent.clear(last);
+    await userEvent.type(last, "2026-12-07");
+    expect(
+      await screen.findByText(
+        "Recordings: 1,234. People speaking: 87. Size: about 2.3 GB.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      server.requests.some(
+        (r) =>
+          r.path === "/admin/archive/summary?from=2026-12-01&to=2026-12-07",
+      ),
+    ).toBe(true);
+
+    await userEvent.type(
+      screen.getByLabelText(/Why do you need it/),
+      "Weekly copy for the professor",
+    );
+    const link = screen.getByRole("link", {
+      name: "Download 2026-12-01 to 2026-12-07 (.zip)",
+    });
+    expect(link).toHaveAttribute(
+      "href",
+      "/api/v1/admin/archive.zip?reason=Weekly+copy+for+the+professor&from=2026-12-01&to=2026-12-07",
+    );
+  });
+
+  it("asks for a shorter range when a download is very large", async () => {
+    fakeServer({
+      "GET /auth/me": () => ({ body: ADMIN }),
+      "GET /admin/status": () => ({ body: STATUS }),
+      "GET /admin/archive/summary\\?.*": () => ({
+        body: { ...SUMMARY, recordings_bytes: 48_000_000_000 },
+      }),
+    });
+    renderApp("/admin/status");
+
+    expect(await screen.findByText(/about 48.0 GB/)).toBeInTheDocument();
+    expect(screen.getByText(/very large download/)).toBeInTheDocument();
+  });
+
+  it("does not offer a range whose first day is after its last", async () => {
+    fakeServer({
+      "GET /auth/me": () => ({ body: ADMIN }),
+      "GET /admin/status": () => ({ body: STATUS }),
+    });
+    renderApp("/admin/status");
+
+    const first = await screen.findByLabelText("First day");
+    await userEvent.clear(first);
+    await userEvent.type(first, "2099-01-01");
+    await userEvent.type(
+      screen.getByLabelText(/Why do you need it/),
+      "Weekly copy for the professor",
+    );
+    expect(
+      screen.getByText("Choose a first day that is not after the last day."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Download/ })).toBeNull();
+  });
+
+  it("says when nothing was sent on those days", async () => {
+    fakeServer({
+      "GET /auth/me": () => ({ body: ADMIN }),
+      "GET /admin/status": () => ({ body: STATUS }),
+      "GET /admin/archive/summary\\?.*": () => ({
+        body: {
+          submissions: 0,
+          recordings: 0,
+          speakers: 0,
+          recordings_bytes: 0,
+        },
+      }),
+    });
+    renderApp("/admin/status");
+
+    expect(
+      await screen.findByText("There are no recordings in this download."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/about 1 KB/)).toBeNull();
   });
 });

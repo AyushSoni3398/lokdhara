@@ -1,6 +1,8 @@
 /** One function per API call the app makes. */
 import { API_BASE, request } from "./client";
 import type {
+  ArchiveSummary,
+  DateRange,
   Clip,
   ClipText,
   AdminUser,
@@ -176,9 +178,17 @@ export const getPlayback = (recordingId: string) =>
 export const recordingDownloadUrl = (recordingId: string) =>
   `${API_BASE}/recordings/${recordingId}/download`;
 export const MY_RECORDINGS_ZIP_URL = `${API_BASE}/me/recordings.zip`;
-// Everything, unfiltered, for admins (ADR-027); the reason goes in the audit log.
-export const archiveUrl = (reason: string) =>
-  `${API_BASE}/admin/archive.zip?${new URLSearchParams({ reason })}`;
+// Everything, unfiltered, for admins (ADR-027), or only what was sent between two days
+// (ADR-037); the reason goes in the audit log.
+export const archiveUrl = (reason: string, range?: DateRange) =>
+  `${API_BASE}/admin/archive.zip?${new URLSearchParams({ reason, ...range })}`;
+export const getArchiveSummary = (range?: DateRange) =>
+  request<ArchiveSummary>(
+    "GET",
+    range
+      ? `/admin/archive/summary?${new URLSearchParams({ ...range })}`
+      : "/admin/archive/summary",
+  );
 export const listSubmissions = () =>
   request<{ items: Submission[] }>(
     "GET",

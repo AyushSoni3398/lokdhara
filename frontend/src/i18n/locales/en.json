@@ -364,11 +364,22 @@
     "databaseSize": "Database size: {{size}}",
     "disk": "Disk {{share}} full",
     "archive": {
-      "title": "Download everything",
-      "intro": "One zip of all the data: every original recording, all texts, speakers' names and contacts, what each person gave at sign-up (gender, age group, languages, area), every consent with the form they agreed to, and items that are restricted, hidden or waiting for withdrawal. Nothing is filtered. Keep it private and encrypted, and delete a speaker's data from it if they withdraw.",
+      "title": "Download data",
+      "intro": "A zip with every original recording, all texts, speakers' names and contacts, what each person gave at sign-up (gender, age group, languages, area), every consent with the form they agreed to, and items that are restricted, hidden or waiting for withdrawal. Nothing is filtered. Keep it private and encrypted, and delete a speaker's data from it if they withdraw.",
+      "which": "What to download",
+      "someDays": "What was sent on some days",
+      "everything": "Everything at once",
+      "rangeHelp": "Recordings and texts sent from the first day to the last (India time), with the people who speak in them. With many recordings, take one week at a time.",
+      "from": "First day",
+      "to": "Last day",
+      "badRange": "Choose a first day that is not after the last day.",
+      "empty": "There are no recordings in this download.",
+      "holds": "Recordings: {{recordings}}. People speaking: {{speakers}}. Size: about {{size}}.",
+      "tooLarge": "This is a very large download. Choose a shorter range, such as one week, so it finishes and fits on your computer.",
       "reason": "Why do you need it? (kept in the audit log; no names)",
       "needsReason": "Write a reason of at least 10 characters to download.",
-      "download": "Download all data (.zip)"
+      "download": "Download all data (.zip)",
+      "downloadRange": "Download {{from}} to {{to}} (.zip)"
     }
   },
   "jobs": {

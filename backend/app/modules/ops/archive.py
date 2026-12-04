@@ -22,7 +22,7 @@ from datetime import date, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import Base
@@ -32,6 +32,7 @@ from app.modules.audit.service import RequestContext
 from app.modules.consents.models import ConsentForm, ConsentRecord, WithdrawalRequest
 from app.modules.identity.models import User, UserRole
 from app.modules.identity.service import AuthenticatedUser
+from app.modules.ops.scope import Scope
 from app.modules.prompts.models import Prompt
 from app.modules.releases.models import DatasetRelease, DatasetReleaseItem, ExportRequest
 from app.modules.releases.package import csv_cell
@@ -83,7 +84,7 @@ README = """Lokdhara full archive
 
 Made {made_at} by {admin} for this reason:
 {reason}
-
+{range_note}
 This zip holds EVERYTHING the app stores, without the consent, restriction or withdrawal
 filters of a dataset release:
 
@@ -121,6 +122,16 @@ deletes its own copies, but it cannot reach this one: delete their data from you
 """
 
 
+RANGE_NOTE = """
+ONLY PART OF THE DATA: the submissions sent from {first} to {last} (India time; a draft counts
+from when it was started), with their recordings, texts, reviews and reports, and the profiles,
+names and consents of the people who speak in them. Texts written later on these recordings
+are included as they were when this zip was made. Everything below is about this part only.
+users.jsonl holds only the accounts that sent them or speak in them; staff roles, dataset
+releases, export requests and the audit log are only in the full archive.
+"""
+
+
 @dataclass(frozen=True)
 class ArchiveFile:
     bucket: Bucket
@@ -149,19 +160,20 @@ def _jsonl(rows: list[dict[str, Any]]) -> bytes:
     return "".join(f"{line}\n" for line in lines).encode("utf-8")
 
 
-def _rows(db: Session, name: str, model: type[Base]) -> list[dict[str, Any]]:
+def _rows(db: Session, name: str, model: type[Base], scope: Scope) -> list[dict[str, Any]]:
     left_out = LEFT_OUT.get(name, frozenset())
     columns = [c for c in model.__mapper__.column_attrs if c.key not in left_out]
     order = list(model.__mapper__.primary_key)
     return [
         {c.key: _json_value(getattr(row, c.key)) for c in columns}
-        for row in db.scalars(select(model).order_by(*order))
+        for row in db.scalars(select(model).where(scope.rows(name)).order_by(*order))
     ]
 
 
-def _identities(db: Session, cipher: IdentityCipher) -> list[dict[str, Any]]:
+def _identities(db: Session, cipher: IdentityCipher, scope: Scope) -> list[dict[str, Any]]:
     rows = []
-    for identity in db.scalars(select(SpeakerIdentity).order_by(SpeakerIdentity.speaker_id)):
+    found = select(SpeakerIdentity).where(scope.rows("speaker_identities"))
+    for identity in db.scalars(found.order_by(SpeakerIdentity.speaker_id)):
         row: dict[str, Any] = {"speaker_id": str(identity.speaker_id)}
         for field in IDENTITY_FIELDS:
             sealed: bytes | None = getattr(identity, f"{field}_enc")
@@ -185,20 +197,20 @@ def original_name(recording_id: object, code: str | None, key: str) -> str:
     return f"originals/{code or recording_id}{_suffix(key)}"
 
 
-def _files(db: Session) -> list[ArchiveFile]:
+def _files(db: Session, scope: Scope) -> list[ArchiveFile]:
     files = [
         ArchiveFile(Bucket.ORIGINALS, key, original_name(rid, code, key))
         for rid, code, key in db.execute(
-            select(Recording.id, Recording.recording_code, Recording.original_object_key).order_by(
-                Recording.id
-            )
+            select(Recording.id, Recording.recording_code, Recording.original_object_key)
+            .where(scope.rows("recordings"))
+            .order_by(Recording.id)
         )
     ]
     files += [
         ArchiveFile(Bucket.CONSENT_EVIDENCE, key, f"consent_evidence/{cid}{_suffix(key)}")
         for cid, key in db.execute(
             select(ConsentRecord.id, ConsentRecord.evidence_object_key)
-            .where(ConsentRecord.evidence_object_key.is_not(None))
+            .where(ConsentRecord.evidence_object_key.is_not(None), scope.rows("consent_records"))
             .order_by(ConsentRecord.id)
         )
         if key
@@ -275,12 +287,13 @@ OVERVIEW_COLUMNS = (
 )
 
 
-def _texts(db: Session) -> dict[uuid.UUID, dict[str, list[str]]]:
+def _texts(db: Session, scope: Scope) -> dict[uuid.UUID, dict[str, list[str]]]:
     """Each submission's current texts by layer type; translations as `language: text`."""
     found: dict[uuid.UUID, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     rows = db.execute(
         select(TextLayer, TextRevision)
         .join(TextRevision, TextRevision.id == TextLayer.current_revision_id)
+        .where(scope.rows("text_layers"))
         .order_by(TextLayer.created_at, TextLayer.id)
     )
     for layer, revision in rows:
@@ -291,23 +304,28 @@ def _texts(db: Session) -> dict[uuid.UUID, dict[str, list[str]]]:
     return found
 
 
-def overview_csv(db: Session, identities: list[dict[str, Any]]) -> bytes:
+def overview_csv(db: Session, identities: list[dict[str, Any]], scope: Scope) -> bytes:
     """recordings_overview.csv: the tables joined, so the archive is usable without code."""
-    speakers = {s.id: s for s in db.scalars(select(Speaker))}
+    speakers = {s.id: s for s in db.scalars(select(Speaker).where(scope.rows("speakers")))}
     names = {uuid.UUID(row["speaker_id"]): row for row in identities}
     users = {user_id: name for user_id, name in db.execute(select(User.id, User.username))}
     prompts = {p.id: p for p in db.scalars(select(Prompt))}
-    consents = {c.id: c for c in db.scalars(select(ConsentRecord))}
+    consents = {
+        c.id: c for c in db.scalars(select(ConsentRecord).where(scope.rows("consent_records")))
+    }
     recordings: dict[uuid.UUID, list[Recording]] = defaultdict(list)
-    for stored in db.scalars(select(Recording).order_by(Recording.created_at, Recording.id)):
+    stored_recordings = select(Recording).where(scope.rows("recordings"))
+    for stored in db.scalars(stored_recordings.order_by(Recording.created_at, Recording.id)):
         recordings[stored.submission_id].append(stored)
-    texts = _texts(db)
+    texts = _texts(db, scope)
 
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
     writer.writerow(OVERVIEW_COLUMNS)
     order = (Submission.created_at, Submission.id)
-    for submission in db.scalars(select(Submission).order_by(*order)):
+    for submission in db.scalars(
+        select(Submission).where(scope.rows("submissions")).order_by(*order)
+    ):
         speaker = speakers[submission.speaker_id]
         identity = names.get(speaker.id, {})
         prompt = prompts.get(submission.prompt_id) if submission.prompt_id else None
@@ -429,32 +447,38 @@ def _current_consent(records: list[ConsentRecord]) -> ConsentRecord | None:
     return max(active or records, key=lambda r: r.obtained_at, default=None)
 
 
-def people_csv(db: Session) -> bytes:
+def people_csv(db: Session, scope: Scope) -> bytes:
     """people.csv: one row per speaker with what they gave at sign-up and their consent.
-    No names or contacts: those are in people_names.csv."""
-    users = {u.id: u for u in db.scalars(select(User))}
+    No names or contacts: those are in people_names.csv. In a date range, `submissions` and
+    `recordings` count only those in the range."""
+    users = {u.id: u for u in db.scalars(select(User).where(scope.rows("users")))}
     forms = {f.id: f for f in db.scalars(select(ConsentForm))}
     consents: dict[uuid.UUID, list[ConsentRecord]] = defaultdict(list)
-    for record in db.scalars(select(ConsentRecord)):
+    for record in db.scalars(select(ConsentRecord).where(scope.rows("consent_records"))):
         consents[record.speaker_id].append(record)
     withdrawals: dict[uuid.UUID, WithdrawalRequest] = {}
     order = (WithdrawalRequest.received_at, WithdrawalRequest.id)
-    for request in db.scalars(select(WithdrawalRequest).order_by(*order)):
+    found = select(WithdrawalRequest).where(scope.rows("withdrawal_requests"))
+    for request in db.scalars(found.order_by(*order)):
         if request.speaker_id is not None:
             withdrawals[request.speaker_id] = request  # the latest wins
     submissions: dict[uuid.UUID, int] = defaultdict(int)
-    for speaker_id in db.scalars(select(Submission.speaker_id)):
+    for speaker_id in db.scalars(select(Submission.speaker_id).where(scope.rows("submissions"))):
         submissions[speaker_id] += 1
     recordings: dict[uuid.UUID, int] = defaultdict(int)
     for speaker_id in db.scalars(
-        select(Submission.speaker_id).join(Recording, Recording.submission_id == Submission.id)
+        select(Submission.speaker_id)
+        .join(Recording, Recording.submission_id == Submission.id)
+        .where(scope.rows("submissions"))
     ):
         recordings[speaker_id] += 1
 
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
     writer.writerow(PEOPLE_COLUMNS)
-    for speaker in db.scalars(select(Speaker).order_by(Speaker.created_at, Speaker.id)):
+    for speaker in db.scalars(
+        select(Speaker).where(scope.rows("speakers")).order_by(Speaker.created_at, Speaker.id)
+    ):
         account = users.get(speaker.linked_user_id) if speaker.linked_user_id else None
         consent = _current_consent(consents[speaker.id])
         withdrawal = withdrawals.get(speaker.id)
@@ -509,16 +533,18 @@ NAMES_COLUMNS = (
 )
 
 
-def people_names_csv(db: Session, identities: list[dict[str, Any]]) -> bytes:
+def people_names_csv(db: Session, identities: list[dict[str, Any]], scope: Scope) -> bytes:
     """people_names.csv: what identifies each speaker, kept apart from people.csv so that
     file can be used without anyone's name. Joined to it by speaker_id or speaker_code."""
-    users = {u.id: u for u in db.scalars(select(User))}
+    users = {u.id: u for u in db.scalars(select(User).where(scope.rows("users")))}
     names = {uuid.UUID(row["speaker_id"]): row for row in identities}
 
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
     writer.writerow(NAMES_COLUMNS)
-    for speaker in db.scalars(select(Speaker).order_by(Speaker.created_at, Speaker.id)):
+    for speaker in db.scalars(
+        select(Speaker).where(scope.rows("speakers")).order_by(Speaker.created_at, Speaker.id)
+    ):
         account = users.get(speaker.linked_user_id) if speaker.linked_user_id else None
         identity = names.get(speaker.id, {})
         row: dict[str, Any] = {
@@ -569,18 +595,21 @@ def form_file(form: ConsentForm) -> str:
     return f"consent_forms/{_form_name(form)}.md"
 
 
-def consents_csv(db: Session) -> bytes:
+def consents_csv(db: Session, scope: Scope) -> bytes:
     """consents.csv: every consent ever given, newest last, with the form agreed to.
     A changed consent is a new row that replaces an older one; nothing is overwritten."""
     users = {user_id: name for user_id, name in db.execute(select(User.id, User.username))}
-    codes = {s.id: s.speaker_code for s in db.scalars(select(Speaker))}
+    codes = {
+        s.id: s.speaker_code for s in db.scalars(select(Speaker).where(scope.rows("speakers")))
+    }
     forms = {f.id: f for f in db.scalars(select(ConsentForm))}
 
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
     writer.writerow(CONSENT_COLUMNS)
     order = (ConsentRecord.obtained_at, ConsentRecord.id)
-    for record in db.scalars(select(ConsentRecord).order_by(*order)):
+    found = select(ConsentRecord).where(scope.rows("consent_records"))
+    for record in db.scalars(found.order_by(*order)):
         form = forms[record.consent_form_id]
         evidence = record.evidence_object_key
         row: dict[str, Any] = {
@@ -622,31 +651,47 @@ def collect(
     reason: str,
     made_at: datetime,
     context: RequestContext,
+    scope: Scope | None = None,
 ) -> Archive:
-    """Reads every table and records who took the archive and why, before anything is sent."""
+    """Reads the tables (all rows, or the scope's) and records who took the archive and why,
+    before anything is sent."""
     reason = reason.strip()
+    scope = scope or Scope()
+    days = scope.days
+    range_note = (
+        RANGE_NOTE.format(first=days.first_day, last=days.last_day) if days is not None else ""
+    )
     entries = {
         "README.txt": README.format(
-            made_at=made_at.isoformat(timespec="seconds"), admin=admin.user.username, reason=reason
+            made_at=made_at.isoformat(timespec="seconds"),
+            admin=admin.user.username,
+            reason=reason,
+            range_note=range_note,
         ).encode("utf-8")
     }
     for name, model in TABLES.items():
-        entries[f"data/{name}.jsonl"] = _jsonl(_rows(db, name, model))
-    identities = _identities(db, cipher)
+        if scope.has_table(name):
+            entries[f"data/{name}.jsonl"] = _jsonl(_rows(db, name, model, scope))
+    identities = _identities(db, cipher, scope)
     entries["data/speaker_identities.jsonl"] = _jsonl(identities)
-    entries["recordings_overview.csv"] = overview_csv(db, identities)
-    entries["people.csv"] = people_csv(db)
-    entries["people_names.csv"] = people_names_csv(db, identities)
-    entries["consents.csv"] = consents_csv(db)
+    entries["recordings_overview.csv"] = overview_csv(db, identities, scope)
+    entries["people.csv"] = people_csv(db, scope)
+    entries["people_names.csv"] = people_names_csv(db, identities, scope)
+    entries["consents.csv"] = consents_csv(db, scope)
     for form in db.scalars(select(ConsentForm).order_by(ConsentForm.effective_from)):
         entries[form_file(form)] = form.body_markdown.encode("utf-8")
-    files = _files(db)
+    files = _files(db, scope)
     audit.record(
         db,
         action="archive.download",
         context=context,
         actor_user_id=admin.id,
-        details={"reason": reason, "files": len(files)},
+        details={"reason": reason, "files": len(files)}
+        | (
+            {"from": days.first_day.isoformat(), "to": days.last_day.isoformat()}
+            if days is not None
+            else {}
+        ),
     )
     db.commit()
     return Archive(entries, files)
@@ -708,3 +753,27 @@ def zip_chunks(store: ObjectStore, contents: Archive) -> Iterator[bytes]:
             )
         archive.writestr("files.jsonl", _jsonl(listing), compress_type=zipfile.ZIP_DEFLATED)
     yield pipe.take()
+
+
+@dataclass(frozen=True)
+class Summary:
+    submissions: int
+    recordings: int
+    speakers: int
+    recordings_bytes: int
+
+
+def summary(db: Session, scope: Scope) -> Summary:
+    """How much an archive of this scope holds, counted without reading any file."""
+    submissions = select(func.count()).select_from(Submission).where(scope.rows("submissions"))
+    speakers = select(func.count()).select_from(Speaker).where(scope.rows("speakers"))
+    recordings = select(func.count(), func.coalesce(func.sum(Recording.size_bytes), 0)).where(
+        scope.rows("recordings")
+    )
+    count, size = db.execute(recordings).one()
+    return Summary(
+        submissions=db.scalar(submissions) or 0,
+        recordings=count,
+        speakers=db.scalar(speakers) or 0,
+        recordings_bytes=int(size),
+    )

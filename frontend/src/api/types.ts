@@ -302,6 +302,20 @@ export interface ServiceStatus {
   disk_used_share: number | null
 }
 
+/** Days in India time, as YYYY-MM-DD (ADR-037). */
+export interface DateRange {
+  from: string
+  to: string
+}
+
+/** What an archive download would hold (GET /admin/archive/summary). */
+export interface ArchiveSummary {
+  submissions: number
+  recordings: number
+  speakers: number
+  recordings_bytes: number
+}
+
 export type ReportReason =
   | 'personal_information'
   | 'third_party_voice'

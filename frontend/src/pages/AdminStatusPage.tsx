@@ -2,8 +2,14 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import * as api from "../api/endpoints";
-import type { BackupState, ServiceStatus } from "../api/types";
+import type {
+  ArchiveSummary,
+  BackupState,
+  DateRange,
+  ServiceStatus,
+} from "../api/types";
 import { hasRole, useSession } from "../auth/session";
+import { Choice } from "../components/Choice";
 import { ErrorMessage } from "../components/ErrorMessage";
 
 // The server asks for at least this much (app.modules.ops.archive.MIN_REASON_LENGTH).
@@ -12,18 +18,113 @@ const MIN_REASON = 10;
 const size = (bytes: number) =>
   bytes < 1_000_000
     ? `${Math.max(1, Math.round(bytes / 1000))} KB`
-    : `${Math.round(bytes / 1_000_000)} MB`;
+    : bytes < 1_000_000_000
+      ? `${Math.round(bytes / 1_000_000)} MB`
+      : `${(bytes / 1_000_000_000).toFixed(1)} GB`;
 
-/** One zip of everything the app holds, for admins, with a reason (ADR-027). */
+// Above this, a download is likely to fail or not fit; suggest a shorter range.
+const LARGE_DOWNLOAD = 10_000_000_000;
+
+/** A day as YYYY-MM-DD in the browser's own time (India for Lokdhara's users). */
+const day = (date: Date) => {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+};
+
+/** The seven days ending today. */
+function lastWeek(): DateRange {
+  const today = new Date();
+  const weekAgo = new Date(today);
+  weekAgo.setDate(today.getDate() - 6);
+  return { from: day(weekAgo), to: day(today) };
+}
+
+/** A zip of the data for admins, with a reason: one date range at a time (ADR-037), or
+ * everything at once (ADR-027). The size is shown before the download starts. */
 function ArchiveDownload() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [reason, setReason] = useState("");
-  const ready = reason.trim().length >= MIN_REASON;
+  const [everything, setEverything] = useState(false);
+  const [range, setRange] = useState<DateRange>(lastWeek);
+  // Each preview remembers what it was for, so an old answer is never shown for a new range.
+  const [preview, setPreview] = useState<{
+    key: string;
+    summary: ArchiveSummary;
+  } | null>(null);
+  const rangeValid = Boolean(range.from && range.to && range.from <= range.to);
+  const chosen = everything ? undefined : range;
+  const key = everything ? "all" : `${range.from}/${range.to}`;
+  const summary = preview?.key === key ? preview.summary : null;
+  const ready =
+    reason.trim().length >= MIN_REASON && (everything || rangeValid);
+
+  useEffect(() => {
+    if (!everything && !rangeValid) return;
+    api.getArchiveSummary(chosen).then(
+      (found) => setPreview({ key, summary: found }),
+      () => undefined, // the download still works; only the preview is missing
+    );
+    // `key` names `chosen`; a new object for the same days needs no new request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, everything, rangeValid]);
+
+  const count = (n: number) => n.toLocaleString(i18n.resolvedLanguage);
 
   return (
     <>
       <h2>{t("status.archive.title")}</h2>
       <p className="note">{t("status.archive.intro")}</p>
+      <Choice
+        name="archive-scope"
+        legend={t("status.archive.which")}
+        options={[
+          { value: "days", label: t("status.archive.someDays") },
+          { value: "all", label: t("status.archive.everything") },
+        ]}
+        value={everything ? "all" : "days"}
+        onChange={(choice) => setEverything(choice === "all")}
+      />
+      {!everything && (
+        <>
+          <p className="note">{t("status.archive.rangeHelp")}</p>
+          <label>
+            {t("status.archive.from")}
+            <input
+              type="date"
+              value={range.from}
+              max={range.to || undefined}
+              onChange={(e) => setRange({ ...range, from: e.target.value })}
+            />
+          </label>
+          <label>
+            {t("status.archive.to")}
+            <input
+              type="date"
+              value={range.to}
+              min={range.from || undefined}
+              onChange={(e) => setRange({ ...range, to: e.target.value })}
+            />
+          </label>
+          {!rangeValid && (
+            <p className="warning">{t("status.archive.badRange")}</p>
+          )}
+        </>
+      )}
+      {summary?.recordings === 0 && (
+        <p className="note">{t("status.archive.empty")}</p>
+      )}
+      {summary !== null && summary.recordings > 0 && (
+        <p className="status">
+          {t("status.archive.holds", {
+            recordings: count(summary.recordings),
+            speakers: count(summary.speakers),
+            size: size(summary.recordings_bytes),
+          })}
+        </p>
+      )}
+      {summary && summary.recordings_bytes > LARGE_DOWNLOAD && (
+        <p className="warning">{t("status.archive.tooLarge")}</p>
+      )}
       <label>
         {t("status.archive.reason")}
         <textarea
@@ -34,8 +135,17 @@ function ArchiveDownload() {
         />
       </label>
       {ready ? (
-        <a className="action" href={api.archiveUrl(reason.trim())} download>
-          {t("status.archive.download")}
+        <a
+          className="action"
+          href={api.archiveUrl(reason.trim(), chosen)}
+          download
+        >
+          {everything
+            ? t("status.archive.download")
+            : t("status.archive.downloadRange", {
+                from: range.from,
+                to: range.to,
+              })}
         </a>
       ) : (
         <p className="note">{t("status.archive.needsReason")}</p>
