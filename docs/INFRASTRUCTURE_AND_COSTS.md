@@ -37,7 +37,9 @@ Audio size depends heavily on the format contributors upload:
 | Error tracking | Free tier or self-hosted logs | Free tier | Free tier |
 | **Total (approx.)** | **≈ ₹0–500** | **≈ US$15–35** | **≈ US$30–70** |
 
-Recommendation: **Scenario A if the institution can provide a server and storage that meet policy; otherwise Scenario B in an Indian region if data residency is required (Q-L7).**
+**Chosen for the first deployment (2026-11-25): a free variant of Scenario B,** Oracle Cloud Always Free in Mumbai or Hyderabad (2 OCPU / 12 GB ARM server, 20 GB Object Storage with 50,000 requests a month) plus a Backblaze B2 free bucket for off-site backups: ≈ ₹0 a month. Risks: Oracle may reclaim idle free servers, and the storage limits suit a small pilot only. Moving to a college server later is planned for ([ops/MOVING_SERVERS.md](ops/MOVING_SERVERS.md)).
+
+Original recommendation: **Scenario A if the institution can provide a server and storage that meet policy; otherwise Scenario B in an Indian region if data residency is required (Q-L7).**
 
 ## 4. Cost risks and controls
 
