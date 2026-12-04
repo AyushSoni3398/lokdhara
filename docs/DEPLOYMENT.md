@@ -1,6 +1,6 @@
 # Deployment
 
-Status: **Server files built in M8 (2026-10-18): `infra/prod/` and the step-by-step [ops/RUNBOOK.md](ops/RUNBOOK.md). No server exists yet and no paid services are used; the hosting choice waits on Q-L7 and Q-P5.**
+Status: **Server files built in M8 (2026-10-18): `infra/prod/` and the step-by-step [ops/RUNBOOK.md](ops/RUNBOOK.md). First hosting chosen 2026-11-25: Oracle Cloud Always Free in an Indian region, guide in [ops/DEPLOY_ORACLE_FREE.md](ops/DEPLOY_ORACLE_FREE.md); a move to a college server later follows [ops/MOVING_SERVERS.md](ops/MOVING_SERVERS.md).**
 
 ## 1. Local development (Milestone 1)
 
@@ -85,4 +85,7 @@ Object storage (external, private buckets)
 
 | Resource | Provider | Owner account | Purpose | Monthly cost |
 |----------|----------|---------------|---------|--------------|
-| — | — | — | — | — |
+| Server (Ampere A1, 2 OCPU / 12 GB, 100 GB boot volume) | Oracle Cloud, India region | Project lead | API, worker, database, web server | ₹0 (Always Free) |
+| Object Storage, five buckets | Oracle Cloud, same region | Project lead | Audio, consent evidence, exports | ₹0 up to 20 GB and 50,000 requests a month |
+| Off-site backup bucket | Backblaze B2 | Project lead | Encrypted database backups | ₹0 up to 10 GB |
+| Domain | To choose | Project lead | Site address | ₹0–800 a year |
