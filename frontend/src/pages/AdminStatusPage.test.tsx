@@ -119,7 +119,9 @@ describe("service status", () => {
 
     await userEvent.click(await screen.findByLabelText("Everything at once"));
     expect(
-      await screen.findByText("1,234 recordings by 87 people, about 2.3 GB."),
+      await screen.findByText(
+        "Recordings: 1,234. People speaking: 87. Size: about 2.3 GB.",
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/at least 10 characters/)).toBeInTheDocument();
     expect(
@@ -155,7 +157,9 @@ describe("service status", () => {
     await userEvent.clear(last);
     await userEvent.type(last, "2026-12-07");
     expect(
-      await screen.findByText("1,234 recordings by 87 people, about 2.3 GB."),
+      await screen.findByText(
+        "Recordings: 1,234. People speaking: 87. Size: about 2.3 GB.",
+      ),
     ).toBeInTheDocument();
     expect(
       server.requests.some(

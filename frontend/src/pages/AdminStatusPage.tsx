@@ -9,6 +9,7 @@ import type {
   ServiceStatus,
 } from "../api/types";
 import { hasRole, useSession } from "../auth/session";
+import { Choice } from "../components/Choice";
 import { ErrorMessage } from "../components/ErrorMessage";
 
 // The server asks for at least this much (app.modules.ops.archive.MIN_REASON_LENGTH).
@@ -73,27 +74,16 @@ function ArchiveDownload() {
     <>
       <h2>{t("status.archive.title")}</h2>
       <p className="note">{t("status.archive.intro")}</p>
-      <fieldset>
-        <legend>{t("status.archive.which")}</legend>
-        <label>
-          <input
-            type="radio"
-            name="archive-scope"
-            checked={!everything}
-            onChange={() => setEverything(false)}
-          />
-          {t("status.archive.someDays")}
-        </label>
-        <label>
-          <input
-            type="radio"
-            name="archive-scope"
-            checked={everything}
-            onChange={() => setEverything(true)}
-          />
-          {t("status.archive.everything")}
-        </label>
-      </fieldset>
+      <Choice
+        name="archive-scope"
+        legend={t("status.archive.which")}
+        options={[
+          { value: "days", label: t("status.archive.someDays") },
+          { value: "all", label: t("status.archive.everything") },
+        ]}
+        value={everything ? "all" : "days"}
+        onChange={(choice) => setEverything(choice === "all")}
+      />
       {!everything && (
         <>
           <p className="note">{t("status.archive.rangeHelp")}</p>
