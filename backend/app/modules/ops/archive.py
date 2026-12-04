@@ -84,7 +84,7 @@ README = """Lokdhara full archive
 
 Made {made_at} by {admin} for this reason:
 {reason}
-
+{range_note}
 This zip holds EVERYTHING the app stores, without the consent, restriction or withdrawal
 filters of a dataset release:
 
@@ -119,6 +119,16 @@ before using anything.
 
 Keep this file encrypted and private. Do not share it. If a speaker later withdraws, the app
 deletes its own copies, but it cannot reach this one: delete their data from your copies too.
+"""
+
+
+RANGE_NOTE = """
+ONLY PART OF THE DATA: the submissions sent from {first} to {last} (India time; a draft counts
+from when it was started), with their recordings, texts, reviews and reports, and the profiles,
+names and consents of the people who speak in them. Texts written later on these recordings
+are included as they were when this zip was made. Everything below is about this part only.
+users.jsonl holds only the accounts that sent them or speak in them; staff roles, dataset
+releases, export requests and the audit log are only in the full archive.
 """
 
 
@@ -643,14 +653,22 @@ def collect(
     context: RequestContext,
     scope: Scope | None = None,
 ) -> Archive:
-    """Reads every table and records who took the archive and why, before anything is sent."""
+    """Reads the tables (all rows, or the scope's) and records who took the archive and why,
+    before anything is sent."""
     reason = reason.strip()
+    scope = scope or Scope()
+    days = scope.days
+    range_note = (
+        RANGE_NOTE.format(first=days.first_day, last=days.last_day) if days is not None else ""
+    )
     entries = {
         "README.txt": README.format(
-            made_at=made_at.isoformat(timespec="seconds"), admin=admin.user.username, reason=reason
+            made_at=made_at.isoformat(timespec="seconds"),
+            admin=admin.user.username,
+            reason=reason,
+            range_note=range_note,
         ).encode("utf-8")
     }
-    scope = scope or Scope()
     for name, model in TABLES.items():
         if scope.has_table(name):
             entries[f"data/{name}.jsonl"] = _jsonl(_rows(db, name, model, scope))
@@ -668,7 +686,12 @@ def collect(
         action="archive.download",
         context=context,
         actor_user_id=admin.id,
-        details={"reason": reason, "files": len(files)},
+        details={"reason": reason, "files": len(files)}
+        | (
+            {"from": days.first_day.isoformat(), "to": days.last_day.isoformat()}
+            if days is not None
+            else {}
+        ),
     )
     db.commit()
     return Archive(entries, files)
