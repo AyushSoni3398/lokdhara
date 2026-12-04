@@ -22,7 +22,7 @@ from datetime import date, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import Base
@@ -753,3 +753,27 @@ def zip_chunks(store: ObjectStore, contents: Archive) -> Iterator[bytes]:
             )
         archive.writestr("files.jsonl", _jsonl(listing), compress_type=zipfile.ZIP_DEFLATED)
     yield pipe.take()
+
+
+@dataclass(frozen=True)
+class Summary:
+    submissions: int
+    recordings: int
+    speakers: int
+    recordings_bytes: int
+
+
+def summary(db: Session, scope: Scope) -> Summary:
+    """How much an archive of this scope holds, counted without reading any file."""
+    submissions = select(func.count()).select_from(Submission).where(scope.rows("submissions"))
+    speakers = select(func.count()).select_from(Speaker).where(scope.rows("speakers"))
+    recordings = select(func.count(), func.coalesce(func.sum(Recording.size_bytes), 0)).where(
+        scope.rows("recordings")
+    )
+    count, size = db.execute(recordings).one()
+    return Summary(
+        submissions=db.scalar(submissions) or 0,
+        recordings=count,
+        speakers=db.scalar(speakers) or 0,
+        recordings_bytes=int(size),
+    )

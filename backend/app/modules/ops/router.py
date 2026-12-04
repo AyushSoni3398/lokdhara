@@ -9,7 +9,7 @@ from app.db import DbSession
 from app.errors import ApiError
 from app.modules.identity.deps import AdminUser, Context
 from app.modules.ops import archive, status
-from app.modules.ops.schemas import StatusOut
+from app.modules.ops.schemas import ArchiveSummaryOut, StatusOut
 from app.modules.ops.scope import DateRange, Scope
 from app.modules.processing.queue import utcnow
 from app.modules.speakers.router import Cipher
@@ -42,6 +42,15 @@ def archive_scope(first_day: date | None, last_day: date | None) -> Scope:
     if last_day < first_day:
         raise ApiError(422, "date_range_backwards", "The last day is before the first day.")
     return Scope(DateRange(first_day, last_day))
+
+
+@router.get("/admin/archive/summary")
+def archive_summary(
+    _admin: AdminUser, db: DbSession, first_day: FromDay = None, last_day: ToDay = None
+) -> ArchiveSummaryOut:
+    """How many recordings, and how many bytes, a download of this range would hold."""
+    found = archive.summary(db, archive_scope(first_day, last_day))
+    return ArchiveSummaryOut.model_validate(asdict(found))
 
 
 @router.get("/admin/archive.zip")

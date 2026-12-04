@@ -33,6 +33,7 @@ from tests.conftest import MakeUser, TestUser, act_as, requires_postgres
 from tests.submission_helpers import SUBMISSIONS, create_draft, give_consent, own_speaker, upload
 
 ARCHIVE = "/api/v1/admin/archive.zip"
+ARCHIVE_SUMMARY = "/api/v1/admin/archive/summary"
 PASSWORD = "correct horse battery"  # make_user's default
 REASON = {"reason": "Copy for the professor's offline analysis"}
 
@@ -393,3 +394,32 @@ def test_a_date_range_must_make_sense(
     assert response.status_code == 422
     assert response.json()["code"] == code
     assert db.scalar(select(AuditEvent).where(AuditEvent.action == "archive.download")) is None
+
+
+def test_the_summary_says_how_much_a_range_holds(
+    client: TestClient,
+    two_weeks: tuple[uuid.UUID, uuid.UUID, uuid.UUID],
+    recordings: dict[uuid.UUID, bytes],
+) -> None:
+    _, inside, _ = two_weeks
+    response = client.get(ARCHIVE_SUMMARY, params={"from": "2026-12-01", "to": "2026-12-07"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "submissions": 1,
+        "recordings": 1,
+        "speakers": 1,
+        "recordings_bytes": len(recordings[inside]),
+    }
+    everything = client.get(ARCHIVE_SUMMARY).json()
+    assert (everything["recordings"], everything["speakers"]) == (3, 2)
+    empty = client.get(ARCHIVE_SUMMARY, params={"from": "2027-01-01", "to": "2027-01-01"})
+    assert empty.json()["recordings_bytes"] == 0
+    assert client.get(ARCHIVE_SUMMARY, params={"from": "2026-12-01"}).status_code == 422
+
+
+@pytest.mark.parametrize("role", ["contributor", "facilitator", "researcher"])
+def test_only_admins_can_see_the_summary(
+    client: TestClient, make_user: MakeUser, role: str
+) -> None:
+    act_as(client, make_user("meera", role))
+    assert client.get(ARCHIVE_SUMMARY).status_code == 403
