@@ -210,4 +210,25 @@ describe("service status", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Download/ })).toBeNull();
   });
+
+  it("says when nothing was sent on those days", async () => {
+    fakeServer({
+      "GET /auth/me": () => ({ body: ADMIN }),
+      "GET /admin/status": () => ({ body: STATUS }),
+      "GET /admin/archive/summary\\?.*": () => ({
+        body: {
+          submissions: 0,
+          recordings: 0,
+          speakers: 0,
+          recordings_bytes: 0,
+        },
+      }),
+    });
+    renderApp("/admin/status");
+
+    expect(
+      await screen.findByText("There are no recordings in this download."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/about 1 KB/)).toBeNull();
+  });
 });

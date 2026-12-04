@@ -373,6 +373,7 @@
       "from": "First day",
       "to": "Last day",
       "badRange": "Choose a first day that is not after the last day.",
+      "empty": "There are no recordings in this download.",
       "holds": "{{recordings}} recordings by {{speakers}} people, about {{size}}.",
       "tooLarge": "This is a very large download. Choose a shorter range, such as one week, so it finishes and fits on your computer.",
       "reason": "Why do you need it? (kept in the audit log; no names)",

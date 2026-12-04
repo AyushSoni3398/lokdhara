@@ -120,7 +120,10 @@ function ArchiveDownload() {
           )}
         </>
       )}
-      {summary && (
+      {summary?.recordings === 0 && (
+        <p className="note">{t("status.archive.empty")}</p>
+      )}
+      {summary !== null && summary.recordings > 0 && (
         <p className="status">
           {t("status.archive.holds", {
             recordings: count(summary.recordings),
