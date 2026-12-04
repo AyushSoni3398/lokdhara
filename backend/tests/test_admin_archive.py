@@ -10,6 +10,7 @@ import re
 import uuid
 import zipfile
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -265,3 +266,130 @@ def test_a_reason_is_required(client: TestClient, make_user: MakeUser, db: Sessi
 def test_only_admins_can_download_it(client: TestClient, make_user: MakeUser, role: str) -> None:
     act_as(client, make_user("meera", role))
     assert client.get(ARCHIVE, params=REASON).status_code == 403
+
+
+# A date range (ADR-037): only what was sent on those days, India time.
+
+FIRST_WEEK = {**REASON, "from": "2026-12-01", "to": "2026-12-07"}
+
+
+def sent_on(db: Session, recording_id: uuid.UUID, when: str) -> None:
+    recording = db.get_one(Recording, recording_id)
+    db.get_one(Submission, recording.submission_id).submitted_at = datetime.fromisoformat(when)
+    db.commit()
+
+
+@pytest.fixture
+def two_weeks(
+    client: TestClient,
+    recordings: dict[uuid.UUID, bytes],
+    make_user: MakeUser,
+    db: Session,
+    engine: Engine,
+    tmp_path: Path,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """Asha's two recordings either side of midnight on 30 November / 1 December in India,
+    and one by Birsa in the second week of December."""
+    root = db.scalars(select(User).where(User.username == "root")).one()
+    act_as(client, make_user("birsa", "contributor"))
+    speaker_id = own_speaker(client)
+    give_consent(client, db, speaker_id)
+    later = submit_audio(client, speaker_id, make_audio(tmp_path / "later", "m4a"))
+    run_jobs(engine)
+    act_as(client, TestUser(root.id, "root", PASSWORD))
+
+    before, inside = recordings
+    sent_on(db, before, "2026-11-30T18:00:00+00:00")  # 23:30 on 30 November in India
+    sent_on(db, inside, "2026-11-30T19:00:00+00:00")  # 00:30 on 1 December in India
+    sent_on(db, later, "2026-12-08T06:00:00+00:00")
+    return before, inside, later
+
+
+def test_a_date_range_holds_only_what_was_sent_in_it(
+    client: TestClient,
+    two_weeks: tuple[uuid.UUID, uuid.UUID, uuid.UUID],
+    recordings: dict[uuid.UUID, bytes],
+    db: Session,
+) -> None:
+    _, inside, _ = two_weeks
+    response = client.get(ARCHIVE, params=FIRST_WEEK)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="lokdhara-archive-2026-12-01-to-2026-12-07.zip"'
+    )
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.testzip() is None
+    assert "from 2026-12-01 to 2026-12-07" in archive.read("README.txt").decode()
+
+    code = db.get_one(Recording, inside).recording_code
+    assert [n for n in archive.namelist() if n.startswith("originals/")] == [
+        f"originals/{code}.m4a"
+    ]
+    assert archive.read(f"originals/{code}.m4a") == recordings[inside]
+    assert [r["id"] for r in jsonl(archive, "data/recordings.jsonl")] == [str(inside)]
+    assert [r["recording_id"] for r in csv_rows(archive, "recordings_overview.csv")] == [
+        str(inside)
+    ]
+    # Only the people in it, with their names and consents.
+    asha = db.get_one(Submission, db.get_one(Recording, inside).submission_id).speaker_id
+    [person] = csv_rows(archive, "people.csv")
+    assert (person["speaker_id"], person["submissions"], person["recordings"]) == (
+        str(asha),
+        "1",
+        "1",
+    )
+    assert [p["full_name"] for p in csv_rows(archive, "people_names.csv")] == ["Synthetic Name"]
+    assert {c["speaker_id"] for c in csv_rows(archive, "consents.csv")} == {str(asha)}
+    assert {u["username"] for u in jsonl(archive, "data/users.jsonl")} == {"asha"}
+    # Tables about the whole service stay in the full archive.
+    assert "data/audit_events.jsonl" not in archive.namelist()
+    assert "data/user_roles.jsonl" not in archive.namelist()
+
+    event = db.scalars(select(AuditEvent).where(AuditEvent.action == "archive.download")).one()
+    assert event.details == {
+        "reason": REASON["reason"],
+        "files": 1,
+        "from": "2026-12-01",
+        "to": "2026-12-07",
+    }
+
+
+def test_the_next_week_is_its_own_download(
+    client: TestClient, two_weeks: tuple[uuid.UUID, uuid.UUID, uuid.UUID], db: Session
+) -> None:
+    _, _, later = two_weeks
+    params = {**REASON, "from": "2026-12-08", "to": "2026-12-14"}
+    archive = zipfile.ZipFile(io.BytesIO(client.get(ARCHIVE, params=params).content))
+    assert [r["id"] for r in jsonl(archive, "data/recordings.jsonl")] == [str(later)]
+    [person] = csv_rows(archive, "people.csv")
+    assert person["account"] == "birsa"
+    # Birsa's name was never stored, so nobody's name is in it.
+    assert [p["full_name"] for p in csv_rows(archive, "people_names.csv")] == [""]
+
+
+def test_a_range_with_nothing_in_it_is_an_empty_archive(
+    client: TestClient, two_weeks: tuple[uuid.UUID, uuid.UUID, uuid.UUID]
+) -> None:
+    params = {**REASON, "from": "2027-01-01", "to": "2027-01-31"}
+    archive = zipfile.ZipFile(io.BytesIO(client.get(ARCHIVE, params=params).content))
+    assert jsonl(archive, "files.jsonl") == []
+    assert csv_rows(archive, "people.csv") == []
+
+
+@pytest.mark.parametrize(
+    ("params", "code"),
+    [
+        ({"from": "2026-12-01"}, "date_range_incomplete"),
+        ({"to": "2026-12-07"}, "date_range_incomplete"),
+        ({"from": "2026-12-07", "to": "2026-12-01"}, "date_range_backwards"),
+        ({"from": "1 December", "to": "2026-12-07"}, "validation_failed"),
+    ],
+)
+def test_a_date_range_must_make_sense(
+    client: TestClient, make_user: MakeUser, db: Session, params: dict[str, str], code: str
+) -> None:
+    act_as(client, make_user("root", "admin"))
+    response = client.get(ARCHIVE, params={**REASON, **params})
+    assert response.status_code == 422
+    assert response.json()["code"] == code
+    assert db.scalar(select(AuditEvent).where(AuditEvent.action == "archive.download")) is None
